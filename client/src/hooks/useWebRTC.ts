@@ -7,6 +7,7 @@ export type RemoteParticipant = {
   stream: MediaStream;
   micOn: boolean;
   cameraOn: boolean;
+  screenSharing: boolean;
   connectionStatus: "connecting" | "connected";
 };
 
@@ -15,6 +16,7 @@ type RoomParticipant = {
   name: string;
   micOn: boolean;
   cameraOn: boolean;
+  screenSharing: boolean;
 };
 
 function getIceServers(): RTCIceServer[] {
@@ -61,15 +63,22 @@ export function useWebRTC() {
   const [error, setError] = useState("");
 
   const localRef = useRef<MediaStream | null>(null);
+  const cameraStreamRef = useRef<MediaStream | null>(null);
+  const screenTrackRef = useRef<MediaStreamTrack | null>(null);
   const peersRef = useRef<Map<string, RTCPeerConnection>>(new Map());
   const candidatesRef = useRef<Map<string, RTCIceCandidateInit[]>>(new Map());
   const participantNamesRef = useRef<Map<string, string>>(new Map());
+  const cameraFacingModeRef = useRef<"user" | "environment">("user");
+  const isSwitchingCameraRef = useRef(false);
+  const isStartingScreenShareRef = useRef(false);
   const iceServersRef = useRef<RTCIceServer[]>([
     { urls: "stun:stun.l.google.com:19302" },
   ]);
   const roomRef = useRef("");
   const connectHandlerRef = useRef<(() => void) | null>(null);
   const [inRoom, setInRoom] = useState(false);
+  const [isScreenSharing, setIsScreenSharing] = useState(false);
+  const participantScreenShareRef = useRef<Map<string, boolean>>(new Map());
 
   function updateRemoteStream(id: string, stream: MediaStream) {
     setRemoteStreams((previous) => {
@@ -89,6 +98,7 @@ export function useWebRTC() {
           stream,
           micOn: true,
           cameraOn: true,
+          screenSharing: participantScreenShareRef.current.get(id) ?? false,
           connectionStatus: "connecting",
         },
       ];
@@ -264,19 +274,40 @@ export function useWebRTC() {
 
   function handleRoomUsers(users: RoomParticipant[]) {
     setInRoom(true);
-    users.forEach(({ id, name }) => {
+    users.forEach(({ id, name, screenSharing }) => {
       participantNamesRef.current.set(id, name);
+      participantScreenShareRef.current.set(id, screenSharing);
     });
   }
 
   function handleUserJoined(participant: RoomParticipant) {
     participantNamesRef.current.set(participant.id, participant.name);
+    participantScreenShareRef.current.set(
+      participant.id,
+      participant.screenSharing
+    );
     makeOffer(participant.id);
+  }
+
+  function handleParticipantUpdate({
+    id,
+    screenSharing,
+  }: {
+    id: string;
+    screenSharing: boolean;
+  }) {
+    participantScreenShareRef.current.set(id, screenSharing);
+    setRemoteStreams((previous) =>
+      previous.map((participant) =>
+        participant.id === id ? { ...participant, screenSharing } : participant
+      )
+    );
   }
 
   function handleUserLeft(id: string) {
     removePeer(id);
     participantNamesRef.current.delete(id);
+    participantScreenShareRef.current.delete(id);
   }
 
   function handleRoomFull() {
@@ -322,6 +353,13 @@ export function useWebRTC() {
         audio: true,
       });
 
+      cameraStreamRef.current = stream;
+      const initialFacingMode = stream.getVideoTracks()[0]?.getSettings()
+        .facingMode;
+      if (initialFacingMode === "environment" || initialFacingMode === "user") {
+        cameraFacingModeRef.current = initialFacingMode;
+      }
+
       socket.on("disconnect", handleSocketDisconnect);
       localRef.current = stream;
       setLocalStream(stream);
@@ -329,6 +367,7 @@ export function useWebRTC() {
       socket.on("room-users", handleRoomUsers);
       socket.on("user-joined", handleUserJoined);
       socket.on("user-left", handleUserLeft);
+      socket.on("participant-update", handleParticipantUpdate);
       socket.on("offer", handleOffer);
       socket.on("answer", handleAnswer);
       socket.on("ice-candidate", handleCandidate);
@@ -363,9 +402,161 @@ export function useWebRTC() {
   }
 
   function toggleCamera(enabled: boolean) {
-    localRef.current?.getVideoTracks().forEach((track) => {
+    cameraStreamRef.current?.getVideoTracks().forEach((track) => {
       track.enabled = enabled;
     });
+  }
+
+  async function switchCamera() {
+    const currentStream = cameraStreamRef.current;
+    if (!currentStream || isSwitchingCameraRef.current) return;
+
+    isSwitchingCameraRef.current = true;
+    setError("");
+
+    const nextFacingMode =
+      cameraFacingModeRef.current === "user" ? "environment" : "user";
+    let replacementStream: MediaStream | null = null;
+
+    try {
+      replacementStream = await navigator.mediaDevices.getUserMedia({
+        video: { facingMode: { exact: nextFacingMode } },
+        audio: false,
+      });
+
+      const replacementTrack = replacementStream.getVideoTracks()[0];
+      if (!replacementTrack) {
+        throw new Error("No video track was returned for the requested camera.");
+      }
+
+      const currentVideoTrack = currentStream.getVideoTracks()[0];
+      if (currentVideoTrack) {
+        replacementTrack.enabled = currentVideoTrack.enabled;
+      }
+
+      const videoSenders = [...peersRef.current.values()]
+        .flatMap((peer) => peer.getSenders())
+        .filter((sender) => sender.track?.kind === "video");
+
+      await Promise.all(
+        videoSenders.map((sender) => sender.replaceTrack(replacementTrack))
+      );
+
+      const updatedStream = new MediaStream([
+        ...currentStream.getAudioTracks(),
+        replacementTrack,
+      ]);
+
+      currentVideoTrack?.stop();
+      replacementStream = null;
+      cameraFacingModeRef.current = nextFacingMode;
+      cameraStreamRef.current = updatedStream;
+      if (!screenTrackRef.current) {
+        localRef.current = updatedStream;
+        setLocalStream(updatedStream);
+      }
+    } catch (err) {
+      replacementStream?.getTracks().forEach((track) => track.stop());
+      console.error("Could not switch camera:", err);
+      setError("Could not switch camera. Check camera permissions and try again.");
+    } finally {
+      isSwitchingCameraRef.current = false;
+    }
+  }
+
+  async function startScreenShare() {
+    if (screenTrackRef.current || isStartingScreenShareRef.current) return;
+    if (!cameraStreamRef.current) return;
+
+    if (typeof navigator.mediaDevices.getDisplayMedia !== "function") {
+      setError("Screen sharing is not supported by this browser.");
+      return;
+    }
+
+    isStartingScreenShareRef.current = true;
+    let displayStream: MediaStream | null = null;
+
+    try {
+      displayStream = await navigator.mediaDevices.getDisplayMedia({
+        video: true,
+        audio: false,
+      });
+
+      const screenTrack = displayStream.getVideoTracks()[0];
+      if (!screenTrack) {
+        throw new Error("Screen capture did not provide a video track.");
+      }
+
+      const videoSenders = [...peersRef.current.values()]
+        .flatMap((peer) => peer.getSenders())
+        .filter((sender) => sender.track?.kind === "video");
+
+      try {
+        await Promise.all(
+          videoSenders.map((sender) => sender.replaceTrack(screenTrack))
+        );
+      } catch (err) {
+        const cameraTrack =
+          cameraStreamRef.current.getVideoTracks()[0] ?? null;
+        await Promise.all(
+          videoSenders.map((sender) => sender.replaceTrack(cameraTrack))
+        );
+        throw err;
+      }
+
+      screenTrack.onended = () => {
+        void stopScreenShare();
+      };
+      screenTrackRef.current = screenTrack;
+      const activeStream = new MediaStream([
+        ...cameraStreamRef.current.getAudioTracks(),
+        screenTrack,
+      ]);
+      localRef.current = activeStream;
+      setLocalStream(activeStream);
+      setIsScreenSharing(true);
+      socket.emit("participant-update", { screenSharing: true });
+      displayStream = null;
+    } catch (err) {
+      displayStream?.getTracks().forEach((track) => track.stop());
+      console.error("Could not start screen sharing:", err);
+      setError(
+        "Could not start screen sharing. Check browser permissions and try again."
+      );
+    } finally {
+      isStartingScreenShareRef.current = false;
+    }
+  }
+
+  async function stopScreenShare() {
+    const screenTrack = screenTrackRef.current;
+    const cameraStream = cameraStreamRef.current;
+    if (!screenTrack || !cameraStream) return;
+
+    screenTrack.onended = null;
+    const cameraTrack = cameraStream.getVideoTracks()[0] ?? null;
+    const videoSenders = [...peersRef.current.values()]
+      .flatMap((peer) => peer.getSenders())
+      .filter((sender) => sender.track?.kind === "video");
+
+    try {
+      await Promise.all(
+        videoSenders.map((sender) => sender.replaceTrack(cameraTrack))
+      );
+    } catch (err) {
+      console.error("Could not restore the camera after screen sharing:", err);
+      setError("Could not restore the camera after screen sharing.");
+    }
+
+    screenTrackRef.current = null;
+    localRef.current = cameraStream;
+    setLocalStream(cameraStream);
+    setIsScreenSharing(false);
+    socket.emit("participant-update", { screenSharing: false });
+
+    if (screenTrack.readyState !== "ended") {
+      screenTrack.stop();
+    }
   }
 
   function toggleMic(enabled: boolean) {
@@ -385,6 +576,7 @@ export function useWebRTC() {
     socket.off("room-users", handleRoomUsers);
     socket.off("user-joined", handleUserJoined);
     socket.off("user-left", handleUserLeft);
+    socket.off("participant-update", handleParticipantUpdate);
     socket.off("offer", handleOffer);
     socket.off("answer", handleAnswer);
     socket.off("ice-candidate", handleCandidate);
@@ -395,14 +587,26 @@ export function useWebRTC() {
     peersRef.current.clear();
     candidatesRef.current.clear();
     participantNamesRef.current.clear();
+    participantScreenShareRef.current.clear();
 
+    if (screenTrackRef.current) {
+      screenTrackRef.current.onended = null;
+      screenTrackRef.current.stop();
+    }
+    screenTrackRef.current = null;
+    isStartingScreenShareRef.current = false;
     localRef.current?.getTracks().forEach((track) => track.stop());
+    cameraStreamRef.current?.getTracks().forEach((track) => track.stop());
     localRef.current = null;
+    cameraStreamRef.current = null;
+    cameraFacingModeRef.current = "user";
+    isSwitchingCameraRef.current = false;
 
     setLocalStream(null);
     setRemoteStreams([]);
     setConnected(false);
     setInRoom(false);
+    setIsScreenSharing(false);
 
     roomRef.current = "";
     socket.disconnect();
@@ -415,6 +619,10 @@ export function useWebRTC() {
     inRoom,
     error,
     startCall,
+    switchCamera,
+    startScreenShare,
+    stopScreenShare,
+    isScreenSharing,
     toggleCamera,
     toggleMic,
     leaveCall,

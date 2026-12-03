@@ -17,6 +17,9 @@ import {
   Copy,
   ArrowLeft,
   Users,
+  SwitchCamera,
+  MonitorUp,
+  MonitorStop,
 } from "lucide-react";
 
 import VideoTile from "./components/VideoTile";
@@ -125,6 +128,10 @@ function RoomPage() {
     inRoom,
     error,
     startCall,
+    switchCamera,
+    startScreenShare,
+    stopScreenShare,
+    isScreenSharing,
     toggleCamera,
     toggleMic,
     leaveCall,
@@ -290,17 +297,23 @@ function RoomPage() {
           {remoteStreams.map((participant) => (
             <VideoTile
               key={participant.id}
-              name={participant.name}
+              name={
+                participant.screenSharing
+                  ? `${participant.name} (Sharing screen)`
+                  : participant.name
+              }
               stream={participant.stream}
+              screenSharing={participant.screenSharing}
             />
           ))}
 
           <VideoTile
-            name={name}
+            name={isScreenSharing ? `${name} (Sharing screen)` : name}
             stream={localStream}
-            cameraOn={cameraOn}
+            cameraOn={cameraOn || isScreenSharing}
             micOn={micOn}
             isLocal
+            screenSharing={isScreenSharing}
             className={
               participantCount === 3
                 ? "sm:col-span-2 sm:w-1/2 sm:justify-self-center"
@@ -309,10 +322,10 @@ function RoomPage() {
           />
         </div>
 
-        <div className="flex justify-center items-center gap-4 py-4">
+        <div className="grid grid-cols-3 justify-items-center gap-2 py-4 sm:flex sm:justify-center sm:items-center sm:gap-4">
           <button
             onClick={handleMic}
-            className={`p-4 rounded-xl ${micOn ? "bg-zinc-800" : "bg-red-600"
+            className={`p-3 sm:p-4 rounded-xl ${micOn ? "bg-zinc-800" : "bg-red-600"
               }`}
           >
             {micOn ? <Mic /> : <MicOff />}
@@ -320,15 +333,39 @@ function RoomPage() {
 
           <button
             onClick={handleCamera}
-            className={`p-4 rounded-xl ${cameraOn ? "bg-zinc-800" : "bg-red-600"
+            className={`p-3 sm:p-4 rounded-xl ${cameraOn ? "bg-zinc-800" : "bg-red-600"
               }`}
           >
             {cameraOn ? <Video /> : <VideoOff />}
           </button>
 
           <button
+            onClick={() => void switchCamera()}
+            disabled={isScreenSharing}
+            className="p-3 sm:p-4 rounded-xl bg-zinc-800 disabled:opacity-40 sm:hidden"
+            aria-label="Switch camera"
+            title="Switch camera"
+          >
+            <SwitchCamera />
+          </button>
+
+          <button
+            onClick={() =>
+              void (isScreenSharing ? stopScreenShare() : startScreenShare())
+            }
+            disabled={!localStream}
+            className={`p-3 sm:p-4 rounded-xl ${
+              isScreenSharing ? "bg-indigo-600" : "bg-zinc-800"
+            } disabled:opacity-40`}
+            aria-label={isScreenSharing ? "Stop screen sharing" : "Share screen"}
+            title={isScreenSharing ? "Stop screen sharing" : "Share screen"}
+          >
+            {isScreenSharing ? <MonitorStop /> : <MonitorUp />}
+          </button>
+
+          <button
             onClick={() => setShowParticipants((prev) => !prev)}
-            className={`p-4 rounded-xl ${showParticipants ? "bg-indigo-600" : "bg-zinc-800"
+            className={`p-3 sm:p-4 rounded-xl ${showParticipants ? "bg-indigo-600" : "bg-zinc-800"
               }`}
           >
             <Users />
@@ -336,7 +373,7 @@ function RoomPage() {
 
           <button
             onClick={handleLeave}
-            className="p-4 px-6 rounded-xl bg-red-600 hover:bg-red-700"
+            className="p-3 px-5 sm:p-4 sm:px-6 rounded-xl bg-red-600 hover:bg-red-700"
           >
             <PhoneOff />
           </button>

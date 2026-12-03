@@ -8,6 +8,7 @@ type VideoTileProps = {
   micOn?: boolean;
   isLocal?: boolean;
   className?: string;
+  screenSharing?: boolean;
 };
 
 function VideoTile({
@@ -17,6 +18,7 @@ function VideoTile({
   micOn = true,
   isLocal = false,
   className = "",
+  screenSharing = false,
 }: VideoTileProps) {
   const videoRef = useRef<HTMLVideoElement>(null);
 
@@ -46,7 +48,9 @@ function VideoTile({
         autoPlay
         playsInline
         muted={isLocal}
-        className={`absolute inset-0 w-full h-full object-cover ${
+        className={`absolute inset-0 w-full h-full ${
+          screenSharing ? "object-contain" : "object-cover -scale-x-100"
+        } ${
           cameraOn && stream ? "visible" : "invisible"
         }`}
       />

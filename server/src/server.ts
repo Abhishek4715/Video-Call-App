@@ -69,6 +69,7 @@ io.on("connection", (socket) => {
             name: participant?.data.name ?? "Guest",
             micOn: participant?.data.micOn ?? true,
             cameraOn: participant?.data.cameraOn ?? true,
+            screenSharing: participant?.data.screenSharing ?? false,
           };
         })
       : [];
@@ -82,6 +83,7 @@ io.on("connection", (socket) => {
     socket.data.name = participantName;
     socket.data.micOn = true;
     socket.data.cameraOn = true;
+    socket.data.screenSharing = false;
 
     socket.join(normalizedRoomId);
 
@@ -92,20 +94,25 @@ io.on("connection", (socket) => {
       name: participantName,
       micOn: true,
       cameraOn: true,
+      screenSharing: false,
     });
   });
 
-  socket.on("participant-update", ({ micOn, cameraOn }) => {
+  socket.on("participant-update", ({ micOn, cameraOn, screenSharing }) => {
     const roomId = socket.data.roomId;
     if (!roomId) return;
 
     if (typeof micOn === "boolean") socket.data.micOn = micOn;
     if (typeof cameraOn === "boolean") socket.data.cameraOn = cameraOn;
+    if (typeof screenSharing === "boolean") {
+      socket.data.screenSharing = screenSharing;
+    }
 
     socket.to(roomId).emit("participant-update", {
       id: socket.id,
       micOn: socket.data.micOn,
       cameraOn: socket.data.cameraOn,
+      screenSharing: socket.data.screenSharing,
     });
   });
 
