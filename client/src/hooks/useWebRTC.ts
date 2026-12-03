@@ -330,6 +330,13 @@ export function useWebRTC() {
     setRemoteStreams([]);
   }
 
+  function handleSocketConnectError(err: Error) {
+    console.error("Could not connect to the signaling server:", err);
+    setError(
+      "Could not reach the call server. Check your internet connection and try again."
+    );
+  }
+
   async function startCall(
     roomId: string,
     name: string,
@@ -348,6 +355,16 @@ export function useWebRTC() {
       setError("");
       roomRef.current = roomId;
 
+      if (
+        !window.isSecureContext ||
+        typeof navigator.mediaDevices?.getUserMedia !== "function"
+      ) {
+        setError(
+          "Camera and microphone access requires a secure HTTPS connection. Open this call using its HTTPS address."
+        );
+        return false;
+      }
+
       const stream = await navigator.mediaDevices.getUserMedia({
         video: true,
         audio: true,
@@ -361,6 +378,7 @@ export function useWebRTC() {
       }
 
       socket.on("disconnect", handleSocketDisconnect);
+      socket.on("connect_error", handleSocketConnectError);
       localRef.current = stream;
       setLocalStream(stream);
 
@@ -395,7 +413,20 @@ export function useWebRTC() {
       return true;
     } catch (err) {
       console.error("Could not start call:", err);
-      setError("Could not access camera or microphone.");
+      const errorName = err instanceof DOMException ? err.name : "";
+      if (errorName === "NotAllowedError" || errorName === "SecurityError") {
+        setError(
+          "Camera or microphone access was denied. Allow access in your browser settings and reload the call."
+        );
+      } else if (errorName === "NotFoundError") {
+        setError("No camera or microphone was found on this device.");
+      } else if (errorName === "NotReadableError") {
+        setError(
+          "The camera or microphone is already in use by another app."
+        );
+      } else {
+        setError("Could not access the camera or microphone.");
+      }
       leaveCall();
       return false;
     }
@@ -572,6 +603,7 @@ export function useWebRTC() {
     }
 
     socket.off("disconnect", handleSocketDisconnect);
+    socket.off("connect_error", handleSocketConnectError);
 
     socket.off("room-users", handleRoomUsers);
     socket.off("user-joined", handleUserJoined);
